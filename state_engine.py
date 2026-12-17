@@ -1,5 +1,5 @@
 from typing import Dict, Any
-from schemas import EncounterState, DamageEvent, Combatant, ConditionAction
+from schemas import EncounterState, DamageEvent, Combatant, ConditionAction, EntityType
 
 
 class CombatStateEngine:
@@ -72,14 +72,30 @@ class CombatStateEngine:
         }
 
     @staticmethod
+    def is_turn_skipped(combatant: Combatant) -> bool:
+        """
+        An Incapacitated enemy loses its turn. Players (death saves) and NPCs keep theirs.
+        Mirrors isTurnSkipped() in the frontend, which drives the HUD's Next/Previous Turn.
+        """
+        return combatant.type == EntityType.ENEMY and "Incapacitated" in combatant.conditions
+
+    @staticmethod
     def advance_turn(state: EncounterState) -> None:
         """
-        Advances the initiative pointer and increments the round counter when reaching the end.
+        Advances the initiative pointer past any skipped combatants, incrementing the round
+        counter each time it wraps. If every combatant is skipped, nothing changes.
         """
-        if not state.combatants:
+        count = len(state.combatants)
+        if not count:
             return
 
-        state.active_turn_index += 1
-        if state.active_turn_index >= len(state.combatants):
-            state.active_turn_index = 0
-            state.round += 1
+        index, round_ = state.active_turn_index, state.round
+        # At most one full lap: landing back on the start means only it can act.
+        for _ in range(count):
+            index += 1
+            if index >= count:
+                index = 0
+                round_ += 1
+            if not CombatStateEngine.is_turn_skipped(state.combatants[index]):
+                state.active_turn_index, state.round = index, round_
+                return

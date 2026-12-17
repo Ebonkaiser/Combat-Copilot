@@ -122,6 +122,23 @@
   border-radius: 4px;
 }
 
+/* An Incapacitated enemy whose turn is passed over. A dashed border, not opacity,
+   so its text keeps full contrast. */
+.combatant.turn-skipped {
+  border-style: dashed;
+}
+
+.badge-skipped {
+  position: absolute;
+  top: -9px;
+  right: 10px;
+  font-size: 10px;
+  background: var(--text-muted);
+  color: var(--on-accent);
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
 .hp-track {
   background: var(--hp-track);
   width: 100%;
@@ -206,6 +223,24 @@
 .btn-toggle.active.danger {
   background: var(--chip-bg);
   border-color: var(--chip-bg);
+}
+
+/* Character Options sub-menu inside the Manage Combatant dialog. */
+.options-panel {
+  margin-bottom: 12px;
+}
+
+.options-toggle {
+  width: 100%;
+  text-align: left;
+  font-weight: bold;
+}
+
+.options-body {
+  border: 1px solid var(--border);
+  border-top: none;
+  border-radius: 0 0 4px 4px;
+  padding: 10px;
 }
 
 .notes {

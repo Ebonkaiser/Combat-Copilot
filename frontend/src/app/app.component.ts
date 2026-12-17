@@ -76,12 +76,18 @@ import { Combatant, ConditionAction, DamageEntry, DamageEvent, DamageType, Encou
                class="combatant"
                [class.selected]="c.id === selectedTargetId"
                [class.active-turn]="enc.combat_started && i === enc.active_turn_index"
+               [class.turn-skipped]="enc.combat_started && isTurnSkipped(c)"
                [class.hovered]="c.id === hoveredId"
                (click)="selectedTargetId = c.id"
                (mouseenter)="hoveredId = c.id"
-               (mouseleave)="hoveredId = null">
+               (mouseleave)="hoveredId = null"
+               [attr.data-testid]="'combatant-' + c.id">
 
             <div *ngIf="enc.combat_started && i === enc.active_turn_index" class="badge-active">ACTIVE</div>
+            <div *ngIf="enc.combat_started && i !== enc.active_turn_index && isTurnSkipped(c)"
+                 class="badge-skipped"
+                 title="Incapacitated enemies lose their turn: Next Turn passes over them."
+                 data-testid="badge-skipped">SKIPPED</div>
 
             <div class="combatant-row">
               <strong>{{ c.name }} ({{ c.type }})</strong>
@@ -226,18 +232,40 @@ import { Combatant, ConditionAction, DamageEntry, DamageEvent, DamageType, Encou
       <div class="modal modal-md">
         <h3>Update {{ selectedTargetName() }}</h3>
 
+        <!-- Character Options: edits the target's own sheet (silent, no narration). -->
+        <div class="options-panel">
+          <button type="button"
+                  (click)="modalOptionsOpen = !modalOptionsOpen"
+                  class="btn-toggle options-toggle"
+                  [class.active]="modalOptionsOpen"
+                  [attr.aria-expanded]="modalOptionsOpen"
+                  data-testid="character-options-toggle">
+            Character Options {{ modalOptionsOpen ? '▾' : '▸' }}
+          </button>
+          <div *ngIf="modalOptionsOpen" class="options-body" data-testid="character-options">
+            <div class="hint mb-8">Edits {{ selectedTargetName() }} directly. Saved without narration.</div>
+
+            <label for="options-max-hp">Max HP: </label>
+            <input id="options-max-hp" type="number" min="1" [ngModel]="optionsMaxHp" (ngModelChange)="onOptionsMaxHpChange($event)"
+                   class="w-100 mb-8" data-testid="options-max-hp" />
+
+            <label for="options-current-hp">Current HP: </label>
+            <input id="options-current-hp" type="number" min="0" [ngModel]="optionsCurrentHp" (ngModelChange)="onOptionsCurrentHpChange($event)"
+                   class="w-100 mb-8" data-testid="options-current-hp" />
+
+            <label for="options-weapon">Weapon Equipped: </label>
+            <input id="options-weapon" type="text" [(ngModel)]="optionsWeapon" placeholder="Rapier, Longbow"
+                   class="w-100 mb-4" data-testid="options-weapon" />
+          </div>
+          <!-- Outside the collapsible body, so a disabled Save is never a mystery. -->
+          <div *ngIf="optionsBlockedReason() as reason" class="hint mt-4" role="status" data-testid="options-blocked-reason">{{ reason }}</div>
+        </div>
+
         <label>Attacker: </label>
-        <select [(ngModel)]="modalAttackerId" (change)="hydrateWeaponFromAttacker()" class="w-100 mb-12">
+        <select [(ngModel)]="modalAttackerId" class="w-100 mb-12">
           <option value="">-- Unspecified --</option>
           <option *ngFor="let c of attackerOptions()" [value]="c.id">{{ c.name }} ({{ c.weapon_equipped }})</option>
         </select>
-
-        <label>Weapon Equipped (by the attacker above): </label>
-        <input type="text" [(ngModel)]="modalWeaponInput" [disabled]="!modalAttackerId"
-               placeholder="Rapier, Longbow" class="w-100 mb-4" />
-        <div class="hint mb-12">
-          {{ modalAttackerId ? 'Edits what the selected attacker is wielding.' : 'Select an attacker above to edit their weapon.' }}
-        </div>
 
         <div class="section-title">Damage</div>
         <div *ngFor="let entry of modalDamageEntries; let i = index" class="row">
@@ -302,9 +330,18 @@ export class AppComponent implements OnInit {
 
   showDamageModal = false;
   modalAttackerId = '';
-  modalWeaponInput = '';
-  modalOriginalWeapon = '';
   modalOriginalNotes = '';
+
+  /** Character Options sub-menu: the target's own max HP, current HP and weapon. */
+  modalOptionsOpen = false;
+  optionsMaxHp: number | null = null;
+  optionsCurrentHp: number | null = null;
+  optionsWeapon = '';
+  private optionsOriginal = { maxHp: 0, currentHp: 0, weapon: '' };
+  /** Whose sheet the sub-menu was filled from ('' = not filled): the options only ever apply to them. */
+  private optionsTargetId = '';
+  /** Current HP was typed by hand (then it no longer follows Max HP, and is range-checked). */
+  private optionsCurrentHpTouched = false;
   modalDamageEntries: DamageEntry[] = [{ amount: 0, damage_type: 'Slashing' }];
   modalHealingAmount = 0;
   modalConditionName = '';
@@ -692,8 +729,13 @@ export class AppComponent implements OnInit {
     this.modalHealingAmount = 0;
     this.modalConditionName = '';
     this.modalConditionAction = null;
-    this.modalWeaponInput = '';
-    this.modalOriginalWeapon = '';
+    this.modalOptionsOpen = false;
+    this.optionsMaxHp = null;
+    this.optionsCurrentHp = null;
+    this.optionsWeapon = '';
+    this.optionsOriginal = { maxHp: 0, currentHp: 0, weapon: '' };
+    this.optionsCurrentHpTouched = false;
+    this.optionsTargetId = '';
   }
 
   openDamageModal(): void {
@@ -705,10 +747,109 @@ export class AppComponent implements OnInit {
     this.modalAttackerId =
       activeCombatant && activeCombatant.id !== this.selectedTargetId ? activeCombatant.id : '';
 
-    this.hydrateWeaponFromAttacker();
+    this.hydrateCharacterOptions();
     this.modalOriginalNotes = enc?.gm_notes ?? '';
 
     this.showDamageModal = true;
+  }
+
+  private selectedTarget(): Combatant | undefined {
+    return this.combat.encounter()?.combatants.find((c) => c.id === this.selectedTargetId);
+  }
+
+  /** Fills the Character Options sub-menu from the target as it is right now. */
+  private hydrateCharacterOptions(): void {
+    const target = this.selectedTarget();
+    if (!target) return;
+    this.optionsMaxHp = target.max_hp;
+    this.optionsCurrentHp = target.current_hp;
+    this.optionsWeapon = target.weapon_equipped;
+    this.optionsOriginal = { maxHp: target.max_hp, currentHp: target.current_hp, weapon: target.weapon_equipped };
+    this.optionsCurrentHpTouched = false;
+    this.optionsTargetId = target.id;
+  }
+
+  /** The sub-menu holds the selected target's sheet (it was filled for them). */
+  private optionsLoaded(): boolean {
+    return !!this.optionsTargetId && this.optionsTargetId === this.selectedTargetId;
+  }
+
+  /**
+   * Max HP was edited. A target who was at full health when the dialog opened stays at full health
+   * (current HP follows), unless current HP was typed by hand.
+   */
+  onOptionsMaxHpChange(value: number | null): void {
+    this.optionsMaxHp = value;
+    const wasAtFull = this.optionsOriginal.currentHp === this.optionsOriginal.maxHp;
+    if (wasAtFull && !this.optionsCurrentHpTouched && typeof value === 'number') {
+      this.optionsCurrentHp = value;
+    }
+  }
+
+  onOptionsCurrentHpChange(value: number | null): void {
+    this.optionsCurrentHp = value;
+    this.optionsCurrentHpTouched = true;
+  }
+
+  /** The weapon as it would be saved: a blank field means Unarmed. */
+  private optionsWeaponToSave(): string {
+    return this.optionsWeapon.trim() || 'Unarmed';
+  }
+
+  /** Why the Character Options cannot be saved ('' when they can). */
+  optionsBlockedReason(): string {
+    if (!this.optionsLoaded()) return '';
+    const max = this.optionsMaxHp;
+    if (typeof max !== 'number' || !Number.isInteger(max) || max < 1) {
+      return 'Max HP must be a whole number of at least 1.';
+    }
+    const current = this.optionsCurrentHp;
+    if (typeof current !== 'number' || !Number.isInteger(current) || current < 0) {
+      return 'Current HP must be a whole number of at least 0.';
+    }
+    // Lowering Max HP below an untouched current HP just caps it on save; a hand-typed value above Max HP is a typo.
+    if (this.optionsCurrentHpTouched && current > max) {
+      return 'Current HP cannot be higher than Max HP.';
+    }
+    return '';
+  }
+
+  /** The target's new max and current HP as they would be saved (current is capped at max). */
+  private optionsHpToSave(): { maxHp: number; currentHp: number } {
+    const maxHp = this.optionsMaxHp as number;
+    return { maxHp, currentHp: Math.min(this.optionsCurrentHp as number, maxHp) };
+  }
+
+  private optionsChanged(): boolean {
+    if (!this.optionsLoaded() || this.optionsBlockedReason()) return false;
+    const { maxHp, currentHp } = this.optionsHpToSave();
+    return (
+      maxHp !== this.optionsOriginal.maxHp ||
+      currentHp !== this.optionsOriginal.currentHp ||
+      this.optionsWeaponToSave() !== this.optionsOriginal.weapon
+    );
+  }
+
+  /**
+   * Writes the Character Options onto the target. A changed current HP follows the same rule as
+   * damage does: 0 HP means Incapacitated, above 0 clears it. (An unchanged HP leaves conditions
+   * alone, so a hand-added Incapacitated survives a weapon edit.)
+   */
+  private applyCharacterOptions(target: Combatant): void {
+    const { maxHp, currentHp } = this.optionsHpToSave();
+    const hpChanged = currentHp !== target.current_hp;
+    target.max_hp = maxHp;
+    target.current_hp = currentHp;
+    target.weapon_equipped = this.optionsWeaponToSave();
+
+    if (hpChanged) {
+      const incapacitated = target.conditions.includes('Incapacitated');
+      if (currentHp === 0 && !incapacitated) {
+        target.conditions = [...target.conditions, 'Incapacitated'];
+      } else if (currentHp > 0 && incapacitated) {
+        target.conditions = target.conditions.filter((cond) => cond !== 'Incapacitated');
+      }
+    }
   }
 
   closeDamageModal(): void {
@@ -719,13 +860,6 @@ export class AppComponent implements OnInit {
     const enc = this.combat.encounter();
     if (!enc) return [];
     return enc.combatants.filter((c) => c.id !== this.selectedTargetId);
-  }
-
-  hydrateWeaponFromAttacker(): void {
-    const enc = this.combat.encounter();
-    const attacker = enc?.combatants.find((c) => c.id === this.modalAttackerId);
-    this.modalWeaponInput = attacker?.weapon_equipped ?? '';
-    this.modalOriginalWeapon = this.modalWeaponInput;
   }
 
   addDamageEntryRow(): void {
@@ -744,25 +878,24 @@ export class AppComponent implements OnInit {
   canSubmitDamageModal(): boolean {
     const enc = this.combat.encounter();
     if (this.combat.isStreaming() || !this.selectedTargetId || !enc) return false;
+    // An invalid Character Options entry blocks the whole save rather than being silently dropped.
+    if (this.optionsBlockedReason()) return false;
 
     const hasDamage = this.modalDamageEntries.some((e) => Number(e.amount) > 0);
     const hasHealing = Number(this.modalHealingAmount) > 0;
     const hasCondition = !!this.modalConditionAction && !!this.modalConditionName.trim();
-    const weaponChanged = !!this.modalAttackerId && this.modalWeaponInput.trim() !== this.modalOriginalWeapon;
     const notesChanged = (enc.gm_notes ?? '') !== this.modalOriginalNotes;
 
-    return hasDamage || hasHealing || hasCondition || weaponChanged || notesChanged;
+    return hasDamage || hasHealing || hasCondition || this.optionsChanged() || notesChanged;
   }
 
   submitAction(): void {
     const enc = this.combat.encounter();
     if (!enc || !this.canSubmitDamageModal()) return;
 
-    if (this.modalAttackerId) {
-      const attacker = enc.combatants.find((c) => c.id === this.modalAttackerId);
-      if (attacker) {
-        attacker.weapon_equipped = this.modalWeaponInput.trim() || 'Unarmed';
-      }
+    const target = enc.combatants.find((c) => c.id === this.selectedTargetId);
+    if (target && this.optionsChanged()) {
+      this.applyCharacterOptions(target);
     }
 
     const hasNarratedAction =
@@ -770,7 +903,7 @@ export class AppComponent implements OnInit {
       Number(this.modalHealingAmount) > 0 ||
       (!!this.modalConditionAction && !!this.modalConditionName.trim());
 
-    // Weapon equips and Battle Notes edits are silent state changes (same
+    // Character Options and Battle Notes edits are silent state changes (same
     // tier as an HP edit) -- always persisted via the plain encounter PUT.
     // The narrated damage/heal/condition stream only fires on top of that
     // when there's actually something to narrate.
@@ -810,7 +943,8 @@ export class AppComponent implements OnInit {
     // Locks in initiative order for the fight: highest initiative first,
     // round/turn tracking begins from the top.
     enc.combatants = [...enc.combatants].sort((a, b) => b.initiative - a.initiative);
-    enc.active_turn_index = 0;
+    // The first turn goes to the first combatant who can take one (an enemy already down cannot).
+    enc.active_turn_index = Math.max(0, enc.combatants.findIndex((c) => !this.isTurnSkipped(c)));
     enc.round = 1;
     enc.combat_started = true;
 
@@ -820,21 +954,54 @@ export class AppComponent implements OnInit {
     });
   }
 
+  /**
+   * An Incapacitated enemy loses its turn: Next and Previous Turn pass over its cell. Players
+   * (death saves) and NPCs keep theirs. Only the exact "Incapacitated" condition counts -- the
+   * state engine sets it at 0 HP, and the GM can add it by hand.
+   */
+  isTurnSkipped(c: Combatant): boolean {
+    return c.type === 'enemy' && c.conditions.includes('Incapacitated');
+  }
+
+  /**
+   * Where the turn pointer lands when stepping one turn in `direction`, passing over skipped
+   * combatants; null when there is nowhere to go (everyone is skipped, or stepping back would
+   * go before round 1).
+   */
+  private turnStep(enc: EncounterState, direction: 1 | -1): { index: number; round: number } | null {
+    const count = enc.combatants.length;
+    let index = enc.active_turn_index;
+    let round = enc.round;
+    // At most one full lap: landing back on the start means only it can act (it goes again next round).
+    for (let step = 0; step < count; step++) {
+      index += direction;
+      if (index >= count) {
+        index = 0;
+        round++;
+      } else if (index < 0) {
+        index = count - 1;
+        round--;
+      }
+      if (round < 1) return null;
+      if (!this.isTurnSkipped(enc.combatants[index])) return { index, round };
+    }
+    return null;
+  }
+
   canGoToPreviousTurn(): boolean {
     const enc = this.combat.encounter();
     if (!enc || !enc.combat_started || enc.combatants.length === 0) return false;
-    return !(enc.round === 1 && enc.active_turn_index === 0);
+    return this.turnStep(enc, -1) !== null;
   }
 
   previousTurn(): void {
     const enc = this.combat.encounter();
     if (!this.canGoToPreviousTurn() || !enc) return;
+    const target = this.turnStep(enc, -1);
+    if (!target) return;
 
-    enc.active_turn_index--;
-    if (enc.active_turn_index < 0) {
-      enc.active_turn_index = enc.combatants.length - 1;
-      enc.round--;
-    }
+    enc.active_turn_index = target.index;
+    enc.round = target.round;
 
     this.combat.updateEncounter(enc.encounter_id, enc).subscribe({
       next: (updatedEnc) => this.combat.encounter.set(updatedEnc),
@@ -845,12 +1012,12 @@ export class AppComponent implements OnInit {
   nextTurn(): void {
     const enc = this.combat.encounter();
     if (!enc || !enc.combat_started || enc.combatants.length === 0) return;
+    // Every combatant is a downed enemy: nobody can take a turn, so the pointer stays put.
+    const target = this.turnStep(enc, 1);
+    if (!target) return;
 
-    enc.active_turn_index++;
-    if (enc.active_turn_index >= enc.combatants.length) {
-      enc.active_turn_index = 0;
-      enc.round++;
-    }
+    enc.active_turn_index = target.index;
+    enc.round = target.round;
 
     this.combat.updateEncounter(enc.encounter_id, enc).subscribe({
       next: (updatedEnc) => this.combat.encounter.set(updatedEnc),

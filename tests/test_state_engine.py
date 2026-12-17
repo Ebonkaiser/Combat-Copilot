@@ -166,3 +166,79 @@ def test_advance_turn_cycle(base_encounter):
     CombatStateEngine.advance_turn(base_encounter)
     assert base_encounter.round == 2
     assert base_encounter.active_turn_index == 0
+
+def _combatant(cid, type_, conditions=()):
+    return Combatant(
+        id=cid, name=cid, type=type_, armor_class=10, max_hp=10,
+        current_hp=0 if "Incapacitated" in conditions else 10, conditions=list(conditions),
+    )
+
+
+def test_advance_turn_skips_incapacitated_enemies():
+    enc = EncounterState(
+        encounter_id="e",
+        combatants=[
+            _combatant("hero", EntityType.PLAYER),
+            _combatant("down1", EntityType.ENEMY, ["Incapacitated"]),
+            _combatant("down2", EntityType.ENEMY, ["Incapacitated"]),
+            _combatant("orc", EntityType.ENEMY),
+        ],
+    )
+    CombatStateEngine.advance_turn(enc)
+    assert (enc.active_turn_index, enc.round) == (3, 1)
+
+
+def test_advance_turn_skip_across_the_round_boundary():
+    enc = EncounterState(
+        encounter_id="e",
+        active_turn_index=1,
+        combatants=[
+            _combatant("down", EntityType.ENEMY, ["Incapacitated"]),
+            _combatant("hero", EntityType.PLAYER),
+            _combatant("down2", EntityType.ENEMY, ["Incapacitated"]),
+        ],
+    )
+    CombatStateEngine.advance_turn(enc)
+    # Wraps past both downed enemies: the hero again, next round.
+    assert (enc.active_turn_index, enc.round) == (1, 2)
+
+
+def test_advance_turn_never_skips_incapacitated_players_or_npcs():
+    enc = EncounterState(
+        encounter_id="e",
+        combatants=[
+            _combatant("orc", EntityType.ENEMY),
+            _combatant("hero", EntityType.PLAYER, ["Incapacitated"]),
+            _combatant("guide", EntityType.NPC, ["Incapacitated"]),
+        ],
+    )
+    CombatStateEngine.advance_turn(enc)
+    assert enc.active_turn_index == 1
+    CombatStateEngine.advance_turn(enc)
+    assert enc.active_turn_index == 2
+
+
+def test_advance_turn_does_not_skip_other_conditions():
+    enc = EncounterState(
+        encounter_id="e",
+        combatants=[
+            _combatant("orc", EntityType.ENEMY),
+            _combatant("stunned", EntityType.ENEMY, ["Stunned", "Unconscious"]),
+        ],
+    )
+    CombatStateEngine.advance_turn(enc)
+    assert enc.active_turn_index == 1
+
+
+def test_advance_turn_with_every_combatant_skipped_changes_nothing():
+    enc = EncounterState(
+        encounter_id="e",
+        round=3,
+        active_turn_index=1,
+        combatants=[
+            _combatant("down1", EntityType.ENEMY, ["Incapacitated"]),
+            _combatant("down2", EntityType.ENEMY, ["Incapacitated"]),
+        ],
+    )
+    CombatStateEngine.advance_turn(enc)
+    assert (enc.active_turn_index, enc.round) == (1, 3)

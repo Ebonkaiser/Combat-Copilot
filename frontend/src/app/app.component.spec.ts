@@ -286,24 +286,50 @@ describe('AppComponent', () => {
       );
     });
 
-    it('saves a weapon change on the chosen attacker without triggering narration', () => {
+    it('saves a Character Options weapon change on the target without triggering narration', () => {
       const fixture = createReadyFixture();
       httpMock.expectOne((r) => r.url.endsWith('/encounters')).flush(
-        makeEncounter({ combatants: [makeCombatant(), makeCombatant({ id: 'attacker_1', name: 'Attacker', weapon_equipped: 'Unarmed' })] })
+        makeEncounter({ combatants: [makeCombatant(), makeCombatant({ id: 'attacker_1', name: 'Attacker', weapon_equipped: 'Dagger' })] })
       );
 
       const comp = fixture.componentInstance;
       comp.selectedTargetId = 'c1';
-      comp.modalAttackerId = 'attacker_1';
-      comp.modalOriginalWeapon = 'Unarmed';
-      comp.modalWeaponInput = 'Rapier';
+      comp.openDamageModal();
+      comp.optionsWeapon = 'Rapier';
 
       spyOn(combat, 'applyDamageStream');
       comp.submitAction();
 
       const body = flushEncounterPut();
-      expect(body.combatants.find((c) => c.id === 'attacker_1')?.weapon_equipped).toBe('Rapier');
+      expect(body.combatants.find((c) => c.id === 'c1')?.weapon_equipped).toBe('Rapier');
+      expect(body.combatants.find((c) => c.id === 'attacker_1')?.weapon_equipped).toBe('Dagger');
       expect(combat.applyDamageStream).not.toHaveBeenCalled();
+    });
+
+    it('saves Character Options HP changes before streaming damage entered in the same dialog', () => {
+      const fixture = createReadyFixture();
+      httpMock.expectOne((r) => r.url.endsWith('/encounters')).flush(
+        makeEncounter({ combatants: [makeCombatant({ max_hp: 10, current_hp: 10 })] })
+      );
+
+      const comp = fixture.componentInstance;
+      comp.selectedTargetId = 'c1';
+      comp.openDamageModal();
+      comp.onOptionsMaxHpChange(30);
+      comp.modalDamageEntries = [{ amount: 4, damage_type: 'Fire' }];
+
+      spyOn(combat, 'applyDamageStream');
+      comp.submitAction();
+
+      const body = flushEncounterPut();
+      const target = body.combatants.find((c) => c.id === 'c1');
+      expect(target?.max_hp).toBe(30);
+      expect(target?.current_hp).toBe(30);
+      expect(combat.applyDamageStream).toHaveBeenCalledWith(
+        'enc_1',
+        jasmine.objectContaining({ target_id: 'c1', damage_entries: [{ amount: 4, damage_type: 'Fire' }] }),
+        jasmine.any(Function)
+      );
     });
 
     it('saves a Battle Notes change without triggering narration', () => {
@@ -328,11 +354,14 @@ describe('AppComponent', () => {
   });
 
   describe('damage modal', () => {
-    it('openDamageModal resets entries, defaults the attacker to the active combatant, and hydrates their weapon + notes', () => {
+    it('openDamageModal resets entries, defaults the attacker to the active combatant, and fills Character Options from the target', () => {
       const fixture = createReadyFixture();
       httpMock.expectOne((r) => r.url.endsWith('/encounters')).flush(
         makeEncounter({
-          combatants: [makeCombatant({ id: 'attacker_1', weapon_equipped: 'Longbow' }), makeCombatant({ id: 'c1' })],
+          combatants: [
+            makeCombatant({ id: 'attacker_1', weapon_equipped: 'Longbow' }),
+            makeCombatant({ id: 'c1', max_hp: 22, current_hp: 9, weapon_equipped: 'Mace' }),
+          ],
           active_turn_index: 0,
           gm_notes: 'Existing scene notes.',
         })
@@ -342,7 +371,8 @@ describe('AppComponent', () => {
       comp.selectedTargetId = 'c1';
       comp.modalDamageEntries = [{ amount: 42, damage_type: 'Fire' }];
       comp.modalHealingAmount = 25;
-      comp.modalWeaponInput = 'stale value';
+      comp.modalOptionsOpen = true;
+      comp.optionsWeapon = 'stale value';
 
       comp.openDamageModal();
 
@@ -351,8 +381,10 @@ describe('AppComponent', () => {
       expect(comp.modalDamageEntries).toEqual([{ amount: 0, damage_type: 'Slashing' }]);
       expect(comp.modalHealingAmount).toBe(0);
       expect(comp.modalConditionAction).toBeNull();
-      expect(comp.modalWeaponInput).toBe('Longbow');
-      expect(comp.modalOriginalWeapon).toBe('Longbow');
+      expect(comp.modalOptionsOpen).toBeFalse();
+      expect(comp.optionsMaxHp).toBe(22);
+      expect(comp.optionsCurrentHp).toBe(9);
+      expect(comp.optionsWeapon).toBe('Mace');
       expect(comp.modalOriginalNotes).toBe('Existing scene notes.');
     });
 
@@ -368,31 +400,28 @@ describe('AppComponent', () => {
       comp.openDamageModal();
 
       expect(comp.modalAttackerId).toBe('');
-      expect(comp.modalWeaponInput).toBe('');
     });
 
-    it('hydrateWeaponFromAttacker re-syncs the weapon field when the attacker selection changes', () => {
+    it('no longer shows a weapon field for the attacker; the weapon lives in Character Options', () => {
       const fixture = createReadyFixture();
       httpMock.expectOne((r) => r.url.endsWith('/encounters')).flush(
-        makeEncounter({
-          combatants: [
-            makeCombatant({ id: 'a', weapon_equipped: 'Rapier' }),
-            makeCombatant({ id: 'b', weapon_equipped: 'Dagger' }),
-            makeCombatant({ id: 'c1' }),
-          ],
-        })
+        makeEncounter({ combatants: [makeCombatant({ id: 'c1' }), makeCombatant({ id: 'c2' })] })
       );
 
       const comp = fixture.componentInstance;
       comp.selectedTargetId = 'c1';
-      comp.modalAttackerId = 'a';
-      comp.hydrateWeaponFromAttacker();
-      expect(comp.modalWeaponInput).toBe('Rapier');
+      comp.openDamageModal();
+      fixture.detectChanges();
 
-      comp.modalAttackerId = 'b';
-      comp.hydrateWeaponFromAttacker();
-      expect(comp.modalWeaponInput).toBe('Dagger');
-      expect(comp.modalOriginalWeapon).toBe('Dagger');
+      const el: HTMLElement = fixture.nativeElement;
+      expect(el.textContent).not.toContain('by the attacker above');
+      expect(el.querySelector('[data-testid="options-weapon"]')).toBeNull();
+
+      (el.querySelector('[data-testid="character-options-toggle"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(el.querySelector('[data-testid="options-max-hp"]')).not.toBeNull();
+      expect(el.querySelector('[data-testid="options-current-hp"]')).not.toBeNull();
+      expect(el.querySelector('[data-testid="options-weapon"]')).not.toBeNull();
     });
 
     it('modalTotalDamage sums all entries', () => {
@@ -410,20 +439,26 @@ describe('AppComponent', () => {
   });
 
   describe('canSubmitDamageModal', () => {
-    it('is enabled when the weapon input differs from the attacker\'s stored weapon', () => {
+    it('is enabled when a Character Options field differs from the target\'s sheet', () => {
       const fixture = createReadyFixture();
       httpMock.expectOne((r) => r.url.endsWith('/encounters')).flush(
-        makeEncounter({ combatants: [makeCombatant(), makeCombatant({ id: 'attacker_1', weapon_equipped: 'Unarmed' })] })
+        makeEncounter({ combatants: [makeCombatant({ weapon_equipped: 'Unarmed', max_hp: 10, current_hp: 6 })] })
       );
 
       const comp = fixture.componentInstance;
       comp.selectedTargetId = 'c1';
-      comp.modalAttackerId = 'attacker_1';
-      comp.modalOriginalWeapon = 'Unarmed';
-      comp.modalWeaponInput = 'Unarmed';
+      comp.openDamageModal();
       expect(comp.canSubmitDamageModal()).toBeFalse();
 
-      comp.modalWeaponInput = 'Greatsword';
+      comp.optionsWeapon = 'Greatsword';
+      expect(comp.canSubmitDamageModal()).toBeTrue();
+      comp.optionsWeapon = '  ';  // blank means Unarmed: no change
+      expect(comp.canSubmitDamageModal()).toBeFalse();
+
+      comp.onOptionsMaxHpChange(12);
+      expect(comp.canSubmitDamageModal()).toBeTrue();
+      comp.onOptionsMaxHpChange(10);
+      comp.onOptionsCurrentHpChange(7);
       expect(comp.canSubmitDamageModal()).toBeTrue();
     });
 
@@ -593,6 +628,201 @@ describe('AppComponent', () => {
       expect(body.active_turn_index).toBe(1);
       expect(body.round).toBe(1);
       req.flush(body);
+    });
+  });
+
+  describe('character options', () => {
+    function openFor(target: Partial<Combatant>) {
+      const fixture = createReadyFixture();
+      httpMock.expectOne((r) => r.url.endsWith('/encounters')).flush(
+        makeEncounter({ combatants: [makeCombatant({ id: 'c1', ...target })] })
+      );
+      const comp = fixture.componentInstance;
+      comp.selectedTargetId = 'c1';
+      comp.openDamageModal();
+      return comp;
+    }
+
+    function savedTarget(): Combatant {
+      const req = httpMock.expectOne((r) => r.method === 'PUT' && r.url.endsWith('/enc_1'));
+      const body = req.request.body as EncounterState;
+      req.flush(body);
+      return body.combatants.find((c) => c.id === 'c1') as Combatant;
+    }
+
+    it('keeps a full-health target at full health when Max HP changes', () => {
+      const comp = openFor({ max_hp: 20, current_hp: 20 });
+      comp.onOptionsMaxHpChange(35);
+      expect(comp.optionsCurrentHp).toBe(35);
+      comp.submitAction();
+      const saved = savedTarget();
+      expect(saved.max_hp).toBe(35);
+      expect(saved.current_hp).toBe(35);
+    });
+
+    it('leaves a wounded target\'s current HP alone when Max HP rises', () => {
+      const comp = openFor({ max_hp: 20, current_hp: 8 });
+      comp.onOptionsMaxHpChange(30);
+      expect(comp.optionsCurrentHp).toBe(8);
+    });
+
+    it('caps an untouched current HP at a lowered Max HP when saving', () => {
+      const comp = openFor({ max_hp: 20, current_hp: 15 });
+      comp.onOptionsMaxHpChange(10);
+      expect(comp.optionsBlockedReason()).toBe('');
+      comp.submitAction();
+      const saved = savedTarget();
+      expect(saved.max_hp).toBe(10);
+      expect(saved.current_hp).toBe(10);
+    });
+
+    it('stops following Max HP once current HP was typed by hand', () => {
+      const comp = openFor({ max_hp: 20, current_hp: 20 });
+      comp.onOptionsCurrentHpChange(12);
+      comp.onOptionsMaxHpChange(25);
+      expect(comp.optionsCurrentHp).toBe(12);
+    });
+
+    it('blocks saving with a reason for an invalid entry', () => {
+      const comp = openFor({ max_hp: 20, current_hp: 20 });
+
+      comp.onOptionsMaxHpChange(0);
+      expect(comp.optionsBlockedReason()).toContain('Max HP');
+      expect(comp.canSubmitDamageModal()).toBeFalse();
+
+      comp.onOptionsMaxHpChange(null);
+      expect(comp.optionsBlockedReason()).toContain('Max HP');
+
+      comp.onOptionsMaxHpChange(20);
+      comp.onOptionsCurrentHpChange(-1);
+      expect(comp.optionsBlockedReason()).toContain('Current HP');
+
+      comp.onOptionsCurrentHpChange(25);
+      expect(comp.optionsBlockedReason()).toBe('Current HP cannot be higher than Max HP.');
+      // Damage entered alongside an invalid option does not slip through either.
+      comp.modalDamageEntries = [{ amount: 3, damage_type: 'Fire' }];
+      expect(comp.canSubmitDamageModal()).toBeFalse();
+      comp.submitAction();
+      httpMock.expectNone((r) => r.method === 'PUT');
+    });
+
+    it('marks the target Incapacitated when current HP is set to 0, and clears it when raised', () => {
+      let comp = openFor({ max_hp: 20, current_hp: 5, conditions: ['Prone'] });
+      comp.onOptionsCurrentHpChange(0);
+      comp.submitAction();
+      expect(savedTarget().conditions).toEqual(['Prone', 'Incapacitated']);
+
+      comp = TestBed.createComponent(AppComponent).componentInstance;
+      combat.encounter.set(makeEncounter({ combatants: [makeCombatant({ id: 'c1', current_hp: 0, conditions: ['Incapacitated'] })] }));
+      comp.selectedTargetId = 'c1';
+      comp.openDamageModal();
+      comp.onOptionsCurrentHpChange(4);
+      comp.submitAction();
+      expect(savedTarget().conditions).toEqual([]);
+    });
+
+    it('leaves a hand-added Incapacitated alone when only the weapon changes', () => {
+      const comp = openFor({ max_hp: 20, current_hp: 20, conditions: ['Incapacitated'] });
+      comp.optionsWeapon = 'Halberd';
+      comp.submitAction();
+      const saved = savedTarget();
+      expect(saved.conditions).toEqual(['Incapacitated']);
+      expect(saved.weapon_equipped).toBe('Halberd');
+    });
+
+    it('saves a blank weapon as Unarmed', () => {
+      const comp = openFor({ weapon_equipped: 'Club' });
+      comp.optionsWeapon = '';
+      comp.submitAction();
+      expect(savedTarget().weapon_equipped).toBe('Unarmed');
+    });
+  });
+
+  describe('incapacitated enemies lose their turn', () => {
+    const down = (id: string, type: Combatant['type'] = 'enemy') =>
+      makeCombatant({ id, type, current_hp: 0, conditions: ['Incapacitated'] });
+
+    function ready(overrides: Partial<EncounterState>) {
+      const fixture = createReadyFixture();
+      httpMock.expectOne((r) => r.url.endsWith('/encounters')).flush(makeEncounter({ combat_started: true, ...overrides }));
+      return fixture.componentInstance;
+    }
+
+    function savedTurn(): { index: number; round: number } {
+      const req = httpMock.expectOne((r) => r.method === 'PUT');
+      const body = req.request.body as EncounterState;
+      req.flush(body);
+      return { index: body.active_turn_index, round: body.round };
+    }
+
+    it('Next Turn passes over incapacitated enemies', () => {
+      const comp = ready({ combatants: [makeCombatant({ id: 'a' }), down('b'), down('c'), makeCombatant({ id: 'd' })] });
+      comp.nextTurn();
+      expect(savedTurn()).toEqual({ index: 3, round: 1 });
+    });
+
+    it('a skip that wraps past the end still starts the next round', () => {
+      const comp = ready({ active_turn_index: 1, combatants: [down('a'), makeCombatant({ id: 'b' }), down('c')] });
+      comp.nextTurn();
+      expect(savedTurn()).toEqual({ index: 1, round: 2 });
+    });
+
+    it('never skips incapacitated players or NPCs, or enemies with other conditions', () => {
+      const comp = ready({
+        combatants: [
+          makeCombatant({ id: 'a' }),
+          down('hero', 'player'),
+          down('guide', 'npc'),
+          makeCombatant({ id: 'stunned', conditions: ['Stunned', 'Unconscious'] }),
+        ],
+      });
+      comp.nextTurn();
+      expect(savedTurn().index).toBe(1);
+      comp.nextTurn();
+      expect(savedTurn().index).toBe(2);
+      comp.nextTurn();
+      expect(savedTurn().index).toBe(3);
+    });
+
+    it('stays put when every combatant is an incapacitated enemy', () => {
+      const comp = ready({ combatants: [down('a'), down('b')] });
+      comp.nextTurn();
+      httpMock.expectNone((r) => r.method === 'PUT');
+      expect(combat.encounter()?.active_turn_index).toBe(0);
+    });
+
+    it('Previous Turn passes over incapacitated enemies too, across the round boundary', () => {
+      const comp = ready({ round: 2, active_turn_index: 1, combatants: [down('a'), makeCombatant({ id: 'b' }), makeCombatant({ id: 'c' }), down('d')] });
+      comp.previousTurn();
+      expect(savedTurn()).toEqual({ index: 2, round: 1 });
+    });
+
+    it('Previous Turn is disabled when only skipped enemies come before the active turn in round 1', () => {
+      const comp = ready({ round: 1, active_turn_index: 2, combatants: [down('a'), down('b'), makeCombatant({ id: 'c' })] });
+      expect(comp.canGoToPreviousTurn()).toBeFalse();
+    });
+
+    it('Start Combat gives the first turn to the first combatant who can take one', () => {
+      const comp = ready({
+        combat_started: false,
+        combatants: [down('fast'), makeCombatant({ id: 'slow', initiative: 3 })].map((c, i) => ({ ...c, initiative: 20 - i * 10 })),
+      });
+      comp.startCombat();
+      const turn = savedTurn();
+      expect(turn).toEqual({ index: 1, round: 1 });
+    });
+
+    it('marks skipped enemies in the tracker, but not the active one', () => {
+      const fixture = createReadyFixture();
+      httpMock.expectOne((r) => r.url.endsWith('/encounters')).flush(
+        makeEncounter({ combat_started: true, combatants: [makeCombatant({ id: 'a' }), down('b'), down('hero', 'player')] })
+      );
+      fixture.detectChanges();
+      const el: HTMLElement = fixture.nativeElement;
+      expect(el.querySelector('[data-testid="combatant-b"]')?.classList).toContain('turn-skipped');
+      expect(el.querySelector('[data-testid="combatant-b"] [data-testid="badge-skipped"]')).not.toBeNull();
+      expect(el.querySelector('[data-testid="combatant-hero"] [data-testid="badge-skipped"]')).toBeNull();
+      expect(el.querySelector('[data-testid="combatant-a"] [data-testid="badge-skipped"]')).toBeNull();
     });
   });
 
