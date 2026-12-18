@@ -10,9 +10,13 @@
 #      target Droplet.
 #   3. docker-compose.yml and a real .env (with GOOGLE_API_KEY) are already
 #      present in the deploy directory on the Droplet.
-#   4. A one-time `docker login ghcr.io` has been run on the Droplet itself
-#      (a personal access token with package:read scope), so it can pull
-#      images this workflow pushes. This workflow does not do that login.
+#   4. The GHCR package is PUBLIC, so the Droplet pulls anonymously and must
+#      NOT be logged in to ghcr.io: a stored token that has expired makes
+#      every pull fail with "error from registry: denied", even for a public
+#      image (this broke the 2026-12-18 deploy; fixed with `docker logout
+#      ghcr.io` on the Droplet). Only if the package is ever made private:
+#      `docker login ghcr.io` there with a read:packages token, and renew it
+#      before it expires. This workflow does not do any login on the Droplet.
 #
 # Test tiers (see tests/ for the full split rationale):
 #   - fast/free tier (job: test) -- every backend test EXCEPT the two files that
